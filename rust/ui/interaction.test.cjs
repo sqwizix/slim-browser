@@ -27,11 +27,29 @@ test('snapshots cannot detach drag nodes or rebuild the sidebar during resize',(
     assert.doesNotThrow(()=>context.renderTabs());context.sidebarDrag=null;assert.doesNotThrow(()=>context.renderTabs());
 });
 test('sidebar position motion uses transforms and honours reduced motion',()=>{
-    const animations=[],node={dataset:{motionKey:'tab-1'},getClientRects:()=>[1],getBoundingClientRect:()=>({top:80,left:0}),animate:(frames,options)=>animations.push({frames,options})};
-    const context={reducedMotion:{matches:false},sidebarDrag:null,document:{querySelectorAll:()=>[node]}};
+    const animations=[],cancelled=[];
+    const node={dataset:{motionKey:'tab-1'},closest:()=>null,getBoundingClientRect:()=>({top:80,bottom:120,height:40,left:0}),animate:(frames,options)=>animations.push({frames,options}),getAnimations:()=>[
+        {id:'sidebar-move',cancel:()=>cancelled.push('move')},{id:'',cancel:()=>cancelled.push('feedback')}
+    ]};
+    const offscreen={...node,dataset:{motionKey:'tab-2'},getBoundingClientRect:()=>({top:220,bottom:260,height:40,left:0}),getAnimations:()=>[]};
+    const context={reducedMotion:{matches:false},sidebarDrag:null,sidebarScroll:{getBoundingClientRect:()=>({top:0,bottom:200}),querySelectorAll:()=>[node,offscreen]}};
     vm.runInNewContext(app.slice(app.indexOf('function animateSidebarChanges('),app.indexOf("reducedMotion.addEventListener(")),context);
     context.animateSidebarChanges(new Map([['tab-1',{top:40,left:0}]]));assert.equal(animations.length,1);assert.equal(animations[0].frames[0].transform,'translate(0px,-40px)');
+    assert.deepEqual(cancelled,['move']);
     context.reducedMotion.matches=true;context.animateSidebarChanges(new Map([['tab-1',{top:40,left:0}]]));assert.equal(animations.length,1);
+});
+test('tab metadata updates preserve unchanged favicon and label nodes',()=>{
+    const changes=[];
+    const context={tr:(parts,...values)=>typeof parts==='string'?parts:parts.reduce((s,p,i)=>s+p+(values[i]??''),''),tabIcon:()=>changes.push('icon')};
+    vm.runInNewContext(app.slice(app.indexOf('function updateTabRow('),app.indexOf('function updateTabSelection(')),context);
+    const select={setAttribute:(attr,value)=>changes.push([attr,value])};
+    const entry={row:{classList:{toggle:(flag,value)=>changes.push([flag,value])}},select,label:{textContent:'Title'},close:select};
+    const tab={url:'https://example.com',title:'Title',loading:false,downloads:1,favicon:'same'};
+    context.updateTabRow(entry,{...tab,loading:true,downloads:2},tab);
+    assert.deepEqual(changes,[['loading',true]]);
+    context.updateTabRow(entry,{...tab,title:'Updated'},tab);
+    assert.equal(entry.label.textContent,'Updated');
+    assert.equal(changes.at(-1)[1],'Вкладка: Updated');
 });
 function resizeHarness(layout='split',pageLeft=222){
     const handlers={},messages=[],frames=new Map(),styles=new Map(),classes=new Set();let nextFrame=1;

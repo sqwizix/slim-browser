@@ -12,17 +12,31 @@ const dirty = () => ({
   playerAds: [{ ad: true }], adPlacements: [{ ad: true }], adSlots: [{ ad: true }],
   captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ languageCode: 'ru' }] } },
 });
-function fixture({ url = 'https://www.youtube.com/watch?v=content', body, ad = false, skip = false } = {}) {
+function fixture({ url = 'https://www.youtube.com/watch?v=content', body, ad = false, skip = false,
+  adState = 'ad-showing', hiddenSkip = false, modernLabel = false, modernLink = false,
+  playerResponse, stats, progress } = {}) {
   const timers = new Map();
   const listeners = new Map();
   const styles = new Map();
   let nextTimer = 0;
   const video = { duration: 30, currentTime: 0, paused: false, playbackRate: 1, muted: false };
-  const button = { disabled: false, clicks: 0, getClientRects: () => [{}], click() { this.clicks++; } };
+  const button = { disabled: false, clicks: 0, getAttribute: () => null, getClientRects: () => [{}], click() { this.clicks++; } };
+  const hiddenButton = {...button, visibility: 'hidden'};
+  const seeks = [];
   const player = {
-    classList: { contains: name => ad && name === 'ad-showing' },
+    classList: { contains: name => ad && name === adState },
+    getPlayerResponse: () => playerResponse,
+    getStatsForNerds: () => stats,
+    getProgressState: () => progress,
+    seekTo: time => seeks.push(time),
+    querySelectorAll(selector) {
+      if (selector.includes('skip')) return skip ? (hiddenSkip ? [hiddenButton, button] : [button]) : [];
+      if (selector.includes('ad-simple-attributed-string')) return modernLabel ? [button] : [];
+      if (selector.includes('visit-advertiser-link')) return modernLink ? [button] : [];
+      return ad ? [button] : [];
+    },
     querySelector(selector) {
-      if (selector.includes('skip')) return skip ? button : null;
+      if (selector.includes('skip')) return this.querySelectorAll(selector)[0] ?? null;
       if (selector.includes('video')) return video;
       return ad ? { getClientRects: () => [{}] } : null;
     },
@@ -50,7 +64,8 @@ function fixture({ url = 'https://www.youtube.com/watch?v=content', body, ad = f
     return response;
   };
   const context = vm.createContext({
-    URL, Response, Request, location: new URL(url), document, XMLHttpRequest, fetch,
+    URL, URLSearchParams, Response, Request, location: new URL(url), document, XMLHttpRequest, fetch,
+    getComputedStyle: node => ({visibility:node.visibility ?? 'visible'}),
     MutationObserver: class { observe() {} disconnect() {} },
     setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
@@ -61,7 +76,7 @@ function fixture({ url = 'https://www.youtube.com/watch?v=content', body, ad = f
   });
   context.window = context;
   const install = (policy = { enabled: true, exceptions: [] }) => vm.runInContext(`(${source})(${JSON.stringify(policy)})`, context);
-  return { context, install, timers, listeners, styles, video, button, fetch };
+  return { context, install, timers, listeners, styles, video, button, hiddenButton, fetch, seeks };
 }
 function contentSurvives(value) {
   assert.equal(value.playerAds, undefined);
@@ -130,6 +145,18 @@ test('exact-origin exception does not disable mobile or nocookie domains', () =>
     f.context.ytInitialPlayerResponse = dirty(); contentSurvives(f.context.ytInitialPlayerResponse);
   }
 });
+test('generated frames inherit the YouTube origin, base URL and site exception', async () => {
+  const frame = fixture({url:'about:blank'});
+  frame.context.origin = 'https://www.youtube.com';
+  frame.context.document.baseURI = 'https://www.youtube.com/watch?v=content';
+  frame.install();
+  contentSurvives(await (await frame.context.fetch('/youtubei/v1/player')).json());
+  frame.install({enabled:true,exceptions:['https://www.youtube.com']});
+  assert.equal(frame.context.fetch,frame.fetch);
+  frame.context.origin = 'null';
+  frame.install();
+  assert.equal(frame.context.fetch,frame.fetch);
+});
 test('normal content keeps playback position, rate, mute and pause state', () => {
   const f = fixture(); f.install();
   for (const fn of [...f.timers.values()]) fn();
@@ -141,10 +168,45 @@ test('visible skip control is clicked only inside an active ad', () => {
   assert.equal(f.button.clicks, 1);
   const g = fixture({ skip: true }); g.install(); assert.equal(g.button.clicks, 0);
 });
-test('finite ad segment can end without changing rate or mute; live ads are not seeked', () => {
-  const f = fixture({ ad: true }); f.install(); assert.equal(f.video.currentTime, 30);
+test('ad-interrupting and hidden duplicate skip buttons do not prevent a visible skip', () => {
+  for (const adState of ['ad-showing', 'ad-interrupting']) {
+    const f = fixture({ ad: true, skip: true, adState, hiddenSkip: true });
+    f.install();
+    assert.equal(f.hiddenButton.clicks, 0);
+    assert.equal(f.button.clicks, 1);
+  }
+});
+test('a confirmed finite ad can end without changing rate or mute', () => {
+  const f = fixture({ ad: true }); f.context.ytInitialPlayerResponse = dirty();
+  f.install(); assert.equal(f.video.currentTime, 30);
   assert.equal(f.video.playbackRate, 1); assert.equal(f.video.muted, false);
-  const g = fixture({ ad: true }); g.video.duration = Infinity; g.install(); assert.equal(g.video.currentTime, 0);
+});
+test('modern ad label and advertiser link also work with fresh playlist metadata', () => {
+  const f = fixture({ modernLabel:true, modernLink:true, playerResponse:dirty() });
+  f.context.ytInitialPlayerResponse = {videoDetails:{videoId:'previous',lengthSeconds:'200'}};
+  f.video.duration = 20;
+  f.video.currentTime = 1;
+  f.install();
+  assert.equal(f.video.currentTime,20);
+
+  const labelOnly = fixture({modernLabel:true, playerResponse:dirty()});
+  labelOnly.install();
+  assert.equal(labelOnly.video.currentTime,0);
+});
+test('confirmed server-inserted ads use the player ad timeline instead of the media duration', () => {
+  const f = fixture({modernLabel:true,modernLink:true,stats:{debug_info:'SSAP, AD'},progress:{current:1,duration:20}});
+  f.video.duration = 142;
+  f.install();
+  assert.deepEqual(f.seeks,[20]);
+  assert.equal(f.video.currentTime,0);
+});
+test('ad markers cannot seek live video or a video with missing or stale metadata', () => {
+  for (const details of [undefined, {videoId:'previous', lengthSeconds:'360'}, {videoId:'content',lengthSeconds:'360',isLiveContent:true}]) {
+    const f = fixture({ad:true});
+    f.context.ytInitialPlayerResponse = {videoDetails:details};
+    f.install();
+    assert.equal(f.video.currentTime,0);
+  }
 });
 test('an ad marker cannot seek a video matching the known content duration', () => {
   const f = fixture({ ad: true });
@@ -152,6 +214,30 @@ test('an ad marker cannot seek a video matching the known content duration', () 
   f.video.duration = 360;
   f.install();
   assert.equal(f.video.currentTime, 0);
+});
+test('prefetch responses also remove ad instructions from serialized player data', async () => {
+  const f = fixture({body:{player_response:JSON.stringify(dirty())}});
+  f.install();
+  const response = await f.context.fetch('/youtubei/v1/resolve_url');
+  contentSurvives(JSON.parse(JSON.parse(await response.text()).player_response));
+});
+test('watch recommendations drop only sponsored rows, including wrapped ads', async () => {
+  const normal = { compactVideoRenderer: {videoId:'next'} };
+  const ad = { adSlotRenderer: { id:'sponsored' } };
+  const body = { itemSectionRenderer: { contents: [ad, normal, {richItemRenderer:{content:ad}}] } };
+  const f = fixture({body});
+  f.install();
+  const response = await f.context.fetch('/youtubei/v1/get_watch');
+  assert.deepEqual(JSON.parse(await response.text()).itemSectionRenderer.contents,[normal]);
+});
+test('Shorts sequences drop entries explicitly marked as ads and retain ordinary videos', async () => {
+  const reel = (videoId,isAd) => ({command:{reelWatchEndpoint:{videoId,adClientParams:{isAd}}}});
+  const normal = reel('next',false);
+  const body = {reelWatchSequenceResponse:{entries:[reel('ad',true),normal]}};
+  const f = fixture({body});
+  f.install();
+  const response = await f.context.fetch('/youtubei/v1/reel/reel_watch_sequence');
+  assert.deepEqual(JSON.parse(await response.text()).reelWatchSequenceResponse.entries,[normal]);
 });
 test('Request and URL objects use the same endpoint restriction as URL strings', async () => {
   const f = fixture(); f.install();

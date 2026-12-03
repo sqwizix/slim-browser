@@ -1,9 +1,17 @@
 // Settings use the same trusted IPC as the rest of the shell. Sites receive no bridge.
-function setPrivacy(key,value){post('setting',{key:'Privacy',value:{...state.settings.Privacy,[key]:value}});}
+function setPrivacy(key,value){post('privacy_setting',{changes:{[key]:value}});}
 function privacyToggle(root,label,key){const row=el('label','toggle-row');const field=el('input');field.type='checkbox';field.dataset.privacy=key;field.addEventListener('change',()=>setPrivacy(key,field.checked));row.append(field,el('span','',label));root.append(row);}
 function settingLink(root,label,description,handler,iconName='settings'){const b=button(label,handler,'setting-link');const text=el('span','setting-link-text');text.append(el('span','',label));if(description)text.append(el('small','',description));b.replaceChildren(icon(iconName),text,icon('forward'));root.append(b);return b;}
 function privacyRadios(root,key,options){const group=el('div','privacy-options');group.setAttribute('role','radiogroup');for(const [value,label,description]of options){const row=el('label','privacy-option');const radio=el('input');radio.type='radio';radio.name=key;radio.value=value;radio.dataset.privacy=key;radio.addEventListener('change',()=>setPrivacy(key,value));const text=el('span');text.append(el('strong','',label),el('small','',description));row.append(radio,text);group.append(row);}root.append(group);}
 function privacySettings(root){
+    const navigation=el('nav','privacy-navigation');
+    navigation.setAttribute('aria-label',tr('Разделы защиты'));
+    root.append(navigation);
+    const ads=settingsCard(root,tr('Блокировка рекламы'),tr('Фильтрует рекламные запросы и скрывает рекламные элементы на страницах.'));
+    privacyToggle(ads,tr('Включить блокировку рекламы'),'AdblockEnabled');
+    privacyToggle(ads,tr('Дополнительная блокировка рекламы на YouTube'),'YoutubeAdblockEnabled');
+    const count=el('p','description');count.id='blocked-requests';ads.append(count);
+    settingLink(ads,tr('Исключения для сайтов'),tr('Оставить рекламу на выбранных сайтах.'),()=>exceptionsDialog('AdblockExceptions',tr('Исключения блокировки рекламы')),'settings');
     const protection=settingsCard(root,tr('Улучшенная защита от слеживания'),tr('Ограничивает известные трекеры, которые собирают сведения о просмотре сайтов.'));
     privacyRadios(protection,'TrackingMode',[
         ['standard',tr('Стандартная'),tr('Сбалансированная защита с совместимостью для большинства сайтов.')],
@@ -12,7 +20,6 @@ function privacySettings(root){
     ]);
     const custom=el('div','privacy-custom');custom.dataset.privacyWhen='TrackingMode:custom';trackingCustom(custom);protection.append(custom);
     const reset=el('div','control-row');reset.append(button(tr('Сбросить на стандартную'),()=>resetTracking('standard')),button(tr('Сбросить на строгую'),()=>resetTracking('strict')));protection.append(reset);note(protection,tr('Изменения действуют на новые запросы. Перезагрузите вкладки, чтобы применить настройки cookies, Canvas и уже загруженных элементов.'));actions(protection,[[tr('Обновить все вкладки'),'reload_all']]);
-    const ads=settingsCard(root,tr('Блокировка рекламы'),tr('Встроенная фильтрация по правилам ABP: EasyList, RU+EasyList и EasyPrivacy. Дополнительное расширение не требуется.'));privacyToggle(ads,tr('Включить блокировку рекламы'),'AdblockEnabled');const count=el('p','description');count.id='blocked-requests';ads.append(count);settingLink(ads,tr('Исключения для сайтов'),tr('Оставить рекламу на выбранных сайтах.'),()=>exceptionsDialog('AdblockExceptions',tr('Исключения блокировки рекламы')),'settings');note(ads,tr('Это модуль Slim Browser с поддержкой синтаксиса Adblock Plus. Платные функции и интерфейс расширения Adblock Plus в него не включены.'));
     const data=settingsCard(root,tr('Данные просмотра'),tr('Управляйте cookies, кэшем и данными, которые сайты сохраняют в браузере.'));
     const usage=el('p','storage-usage');usage.id='storage-usage';data.append(usage);
     settingLink(data,tr('Удалить данные просмотра'),tr('Выберите период и типы данных.'),()=>clearDataDialog(),'trash');
@@ -28,6 +35,14 @@ function privacySettings(root){
     const historyCustom=el('div');historyCustom.dataset.privacyWhen='HistoryMode:custom';privacyToggle(historyCustom,tr('Удалять историю при выходе'),'ClearHistoryOnExit');history.append(historyCustom);settingLink(history,tr('Открыть журнал'),tr('Просмотр и удаление сохранённых посещений.'),()=>post('view',{value:'history'}),'history');
     const resources=settingsCard(root,tr('Ресурсы и вкладки'),tr('Выгружайте неиспользуемые страницы, чтобы освободить память.'));choice(resources,tr('Выгружать неактивные вкладки через'),'DiscardMinutes',[[5,tr('5 минут')],[15,tr('15 минут')],[30,tr('30 минут')],[0,tr('Никогда')]]);note(resources,tr('Возврат на выгруженную вкладку загружает страницу заново. Несохранённые формы могут потеряться. Вкладки с загрузками файлов остаются в памяти.'));actions(resources,[[tr('Освободить память и кэш'),'clean']]);
     const privateCard=settingsCard(root,tr('Приватное окно'),tr('Посещения и разрешения приватного окна не сохраняются на диск. Скачанные файлы и добавленные закладки сохраняются.'));actions(privateCard,[[tr('Открыть приватное окно'),'private_window']]);
+    for(const [label,section] of [[tr('Реклама'),ads],[tr('Трекеры'),protection],[tr('Данные просмотра'),data],[tr('История'),history]]){
+        const heading=section.querySelector('h3');
+        heading.tabIndex=-1;
+        navigation.append(button(label,()=>{
+            heading.focus({preventScroll:true});
+            section.scrollIntoView({block:'start'});
+        }));
+    }
 }
 function privacyChoice(root,label,key,options){const text=el('label','privacy-select-label',label),select=el('select');select.dataset.privacyValue=key;select.setAttribute('aria-label',label);for(const [value,title]of options){const o=el('option','',title);o.value=value;select.append(o);}select.value=state.settings.Privacy[key];select.addEventListener('change',()=>setPrivacy(key,select.value));text.append(select);root.append(text);}
 function trackingCustom(root){
@@ -36,7 +51,7 @@ function trackingCustom(root){
     privacyToggle(root,tr('Отслеживающее содержимое'),'TrackingContent');privacyChoice(root,tr('Блокировать отслеживающее содержимое'),'TrackingScope',[['private',tr('Только в приватных окнах')],['always',tr('Во всех окнах')]]);
     privacyToggle(root,tr('Криптомайнеры'),'Cryptominers');privacyToggle(root,tr('Известные цифровые отпечатки'),'KnownFingerprints');note(root,tr('Блокируются запросы к известным сборщикам отпечатков из EasyPrivacy.'));privacyToggle(root,tr('Подозреваемые цифровые отпечатки'),'SuspectedFingerprints');privacyChoice(root,tr('Ограничивать сбор отпечатков'),'FingerprintingScope',[['private',tr('Только в приватных окнах')],['always',tr('Во всех окнах')]]);note(root,tr('Ограничивает чтение Canvas, WebGL и Offline Audio. Может нарушить обработку изображений и звука; это не гарантия анонимности.'));privacyToggle(root,tr('Отправлять запрос «Не отслеживать»'),'DoNotTrack');
 }
-function resetTracking(mode){const strict=mode==='strict';post('setting',{key:'Privacy',value:{...state.settings.Privacy,TrackingMode:mode,BasicSiteFixes:!strict,MinorSiteFixes:false,Cookies:true,CookieMode:strict?'strict':'third-party',TrackingContent:true,TrackingScope:strict?'always':'private',Cryptominers:true,KnownFingerprints:true,SuspectedFingerprints:strict,FingerprintingScope:strict?'always':'private',DoNotTrack:false}});}
+function resetTracking(mode){const strict=mode==='strict';post('privacy_setting',{changes:{TrackingMode:mode,BasicSiteFixes:!strict,MinorSiteFixes:false,Cookies:true,CookieMode:strict?'strict':'third-party',TrackingContent:true,TrackingScope:strict?'always':'private',Cryptominers:true,KnownFingerprints:true,SuspectedFingerprints:strict,FingerprintingScope:strict?'always':'private',DoNotTrack:false}});}
 function confirmExtensionRemove(extension){const {dialog,body,footer,show}=settingsDialog(tr('Удалить расширение?'));note(body,tr`${extension.name} будет удалено из Slim Browser. Его настройки и данные расширения могут быть потеряны.`);footer.append(button(tr('Отмена'),()=>dialog.close()),button(tr('Удалить расширение'),()=>{post('extension_remove',{id:extension.id,confirmed:true});dialog.close();},'soft-button primary'));show();}
 function permissionSettings(root){
     note(root,tr('Управляйте доступом сайтов к устройствам и функциям браузера. Решения привязаны к точному адресу сайта, включая протокол и порт.'));
@@ -48,11 +63,16 @@ function permissionSettings(root){
     actions(root,[[tr('Сбросить сохранённые разрешения'),'reset_permissions']]);note(root,tr('Устройства локальной сети и виртуальная реальность используют защиту движка и разрешения Windows. WebView2 не предоставляет для них отдельных правил сайтов.'));
 }
 function updatePrivacyControls(){
-    if(!state?.settings?.Privacy)return;
-    if($('blocked-requests'))$('blocked-requests').textContent=tr`Заблокировано запросов за этот запуск: ${state.blockedRequests||0}`;
+    if(!['privacy','permissions'].includes(state.view)||!state.settings.Privacy)return;
+    const count=$('blocked-requests');
+    if(count){
+        const text=tr`Заблокировано запросов за этот запуск: ${state.blockedRequests||0}`;
+        if(count.textContent!==text)count.textContent=text;
+    }
     if($('storage-usage'))$('storage-usage').textContent=state.private?tr('Данные приватного окна изолированы от обычного профиля.'):state.storageBytes===null||state.storageBytes===undefined?tr('Измеряем объём файлов сайтов…'):tr`Cookies, данные сайтов и кэш: примерно ${bytes(state.storageBytes)} на диске.`;
     document.querySelectorAll('[data-privacy]').forEach(c=>{const value=state.settings.Privacy[c.dataset.privacy];c.checked=c.type==='radio'?c.value===value:!!value;c.closest('.privacy-option')?.classList.toggle('selected',c.checked);});
     const minor=document.querySelector('[data-privacy=MinorSiteFixes]');if(minor)minor.disabled=!state.settings.Privacy.BasicSiteFixes;
+    const youtube=document.querySelector('[data-privacy=YoutubeAdblockEnabled]');if(youtube)youtube.disabled=!state.settings.Privacy.AdblockEnabled;
     document.querySelectorAll('[data-privacy-value]').forEach(c=>{if(document.activeElement!==c)c.value=state.settings.Privacy[c.dataset.privacyValue];const gate={CookieMode:'Cookies',TrackingScope:'TrackingContent',FingerprintingScope:'SuspectedFingerprints'}[c.dataset.privacyValue];if(gate)c.disabled=!state.settings.Privacy[gate];});
     document.querySelectorAll('[data-privacy-when]').forEach(n=>{const [key,value]=n.dataset.privacyWhen.split(':');n.hidden=state.settings.Privacy[key]!==value;});
 }

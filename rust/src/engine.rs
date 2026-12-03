@@ -17,7 +17,6 @@ use windows::{
 use wry::{WebView, WebViewExtWindows};
 
 const ARGS: &str = "--disk-cache-size=33554432 --media-cache-size=8388608 --disable-background-networking --disable-background-sync --disable-features=Prerender2,SpeculationRulesPrefetch,msEdgeSidebarV2 --no-first-run";
-pub const UI_ARGS: &str = "--no-first-run";
 
 pub fn environment(
     directory: &Path,
@@ -78,6 +77,25 @@ pub fn string(
 pub fn profile(core: &ICoreWebView2) -> windows::core::Result<ICoreWebView2Profile> {
     unsafe { core.cast::<ICoreWebView2_13>()?.Profile() }
 }
+pub fn raise_popup(view: &WebView) -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let mut host = HWND::default();
+    unsafe {
+        view.controller().ParentWindow(&mut host)?;
+        SetWindowPos(
+            host,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )?;
+    }
+    Ok(())
+}
 pub fn configure(view: &WebView, settings: &Settings, shell: bool) -> Result<()> {
     let core = view.webview();
     if !shell {
@@ -97,9 +115,14 @@ pub fn configure(view: &WebView, settings: &Settings, shell: bool) -> Result<()>
             profile(&core)?
                 .SetDefaultDownloadFolderPath(&HSTRING::from(settings.download_folder.as_path()))?;
         }
-        view.controller()
-            .SetZoomFactor(if shell { 1. } else { settings.zoom })?;
     }
+    apply_appearance(view, settings, shell)
+}
+pub fn apply_appearance(view: &WebView, settings: &Settings, shell: bool) -> Result<()> {
+    unsafe {
+        view.controller()
+            .SetZoomFactor(if shell { 1. } else { settings.zoom })?
+    };
     let theme = match settings.site_color_scheme.as_str() {
         "dark" => wry::Theme::Dark,
         "light" => wry::Theme::Light,

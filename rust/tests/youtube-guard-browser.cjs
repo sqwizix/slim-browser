@@ -135,6 +135,25 @@ async function main() {
     await cdp.evaluate('document.querySelector("#movie_player").classList.add("ad-showing")');
     await delay(200);
     assert.ok(await cdp.evaluate('__skipClicks > 0'));
+    await cdp.evaluate(`(() => {
+      const player = document.getElementById('movie_player');
+      player.classList.remove('ad-showing');
+      player.querySelector('button').hidden = true;
+      player.querySelector('.ytp-ad-text').hidden = true;
+      player.getPlayerResponse = () => ({videoDetails:{videoId:'content',lengthSeconds:'142'}});
+      const video = player.querySelector('video');
+      Object.defineProperties(video,{
+        duration:{value:20},
+        currentTime:{get:()=>window.__adTime,set:value=>{window.__adTime=value}}
+      });
+      window.__adTime = 1;
+      player.insertAdjacentHTML('beforeend','<span id="ad-simple-attributed-string:9">Реклама</span><a id="visit-advertiser-link:e">Advertiser</a>');
+    })()`);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (await cdp.evaluate('window.__adTime') === 20) break;
+      await delay(50);
+    }
+    assert.equal(await cdp.evaluate('window.__adTime'), 20, 'modern ad skips without a legacy player class or skip button');
     await cdp.evaluate(script({ enabled: true, exceptions: ['https://www.youtube.com'] }));
     const disabled = await cdp.evaluate(`(() => {ytInitialPlayerResponse=${JSON.stringify(payload)};return {native:fetch===__nativeFetch,ads:ytInitialPlayerResponse.playerAds.length,style:!!document.getElementById('slim-youtube-adblock-style'),state:!!window.__slimYouTubeProtection}})()`);
     assert.deepEqual(disabled, { native: true, ads: 1, style: false, state: false });
@@ -146,8 +165,8 @@ async function main() {
     assert.deepEqual(await cdp.evaluate('__errors'), []);
     assert.deepEqual(transportErrors, []);
     report.fixture = { passed: true, inlineBeforePageScript: true, responsePaths: ['fetch.json','fetch.text','clone','xhr.json','xhr.text'],
-      normalVideoUntouched: true, visibleSkip: true, originExceptionCleanup: true, reenableAfterSpaNavigation: true };
-    console.log('PASS: native Chromium fixture, inline/fetch/XHR, video, toggle, exception and SPA');
+      normalVideoUntouched: true, visibleSkip: true, modernAd: true, originExceptionCleanup: true, reenableAfterSpaNavigation: true };
+    console.log('PASS: Chromium fixture, inline/fetch/XHR, legacy and modern ads, video, toggle, exception and SPA');
 
     if (process.argv.includes('--live')) {
       fixtures = false;

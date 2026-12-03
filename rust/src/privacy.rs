@@ -16,6 +16,7 @@ pub struct PrivacySettings {
     pub strict_tracking: bool,
     pub do_not_track: bool,
     pub adblock_enabled: bool,
+    pub youtube_adblock_enabled: bool,
     pub adblock_exceptions: Vec<String>,
     pub basic_site_fixes: bool,
     pub minor_site_fixes: bool,
@@ -44,6 +45,7 @@ impl Default for PrivacySettings {
             strict_tracking: false,
             do_not_track: false,
             adblock_enabled: true,
+            youtube_adblock_enabled: true,
             adblock_exceptions: vec![],
             basic_site_fixes: true,
             minor_site_fixes: false,
@@ -159,6 +161,11 @@ impl PrivacySettings {
     }
     pub fn clears_history(&self) -> bool {
         self.history_mode == "custom" && self.clear_history_on_exit
+    }
+    pub fn blocks_ads(&self, url: &str) -> bool {
+        self.adblock_enabled
+            && (self.adblock_exceptions.is_empty()
+                || !origin(url).is_ok_and(|o| self.adblock_exceptions.contains(&o)))
     }
     pub fn decision(&self, rules: &[PermissionRule], site: &str, kind: &str) -> Option<bool> {
         rules

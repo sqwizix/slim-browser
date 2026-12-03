@@ -42,7 +42,10 @@ globalThis.__slimYoutubeFixture = {
   media: ytInitialPlayerResponse.streamingData.formats[0].url === 'https://rr1.googlevideo.com/videoplayback?content=1',
   captions: ytInitialPlayerResponse.captions.playerCaptionsTracklistRenderer.captionTracks[0].languageCode === 'ru'
 };
-</script><title>YouTube protection fixture</title><body><h1>Normal content survives</h1></body>"#,
+</script><title>YouTube protection fixture</title><body><h1>Normal content survives</h1>
+<iframe id="youtube-frame" srcdoc="<script>
+var ytInitialPlayerResponse={adSlots:[{ad:true}],videoDetails:{videoId:'embedded'}};
+</script>"></iframe></body>"#,
     )?;
     use base64::Engine;
     std::fs::write(folder.join("favicon.png"), base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR4nGMwb3nznxLMMGrAqAGjBvwfJgYAACSwph9prlB2AAAAAElFTkSuQmCC")?)?;
@@ -214,7 +217,7 @@ impl App {
                     wi,
                     ti,
                     "Native YouTube guard scrubs ads before inline page scripts and preserves content",
-                    "(()=>{const fixture=globalThis.__slimYoutubeFixture;return {ok:!!fixture&&fixture.scrubbed&&fixture.content&&fixture.media&&fixture.captions&&!!globalThis.__slimYouTubeProtection,fixture,guard:!!globalThis.__slimYouTubeProtection}})()",
+                    "(()=>{const fixture=globalThis.__slimYoutubeFixture;const frame=document.getElementById('youtube-frame').contentWindow;const payload=frame.ytInitialPlayerResponse;const inherited=!!frame.__slimYouTubeProtection&&payload?.videoDetails?.videoId==='embedded'&&!('adSlots' in payload);return {ok:!!fixture&&fixture.scrubbed&&fixture.content&&fixture.media&&fixture.captions&&!!globalThis.__slimYouTubeProtection&&inherited,fixture,inherited,guard:!!globalThis.__slimYouTubeProtection}})()",
                 )?;
             }
             _ => {}
@@ -528,7 +531,9 @@ impl App {
                 self.toggle_menu(0)?;
                 self.smoke.as_mut().unwrap().phase = 51;
             }
-            "Unified menu opens beside the sidebar and fits" => self.smoke_layout("split")?,
+            "Unified menu opens above the site and fits beside the sidebar" => {
+                self.smoke_layout("split")?
+            }
             "Native page and shell match split layout" => {
                 self.change_setting("SidebarVisible", &json!(false), true)?;
                 self.smoke_layout("unified")?;
@@ -702,7 +707,7 @@ impl App {
                 )?;
                 std::fs::write(
                     folder.join("popup.js"),
-                    "document.getElementById('launch').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('workshop.html')})",
+                    "window.renderState=()=>{window.receivedShellState=true};document.getElementById('launch').onclick=()=>chrome.tabs.create({url:chrome.runtime.getURL('workshop.html')})",
                 )?;
                 std::fs::write(
                     folder.join("workshop.html"),
@@ -826,8 +831,9 @@ impl App {
             }
             "Extension popup document loaded" => {
                 self.smoke.as_mut().unwrap().phase = 98;
+                self.sync(0)?;
                 let p = self.proxy.clone();
-                self.windows[0].popup.as_ref().unwrap().evaluate_script_with_callback("(()=>{const r={width:innerWidth,body:document.body.getBoundingClientRect().width,ipc:!!globalThis.ipc,ready:!!document.getElementById('launch')};r.ok=r.width===400&&r.body===400&&r.ipc;return r})()",move|value|{
+                self.windows[0].popup.as_ref().unwrap().evaluate_script_with_callback("(()=>{const r={width:innerWidth,body:document.body.getBoundingClientRect().width,ipc:!!globalThis.ipc,ready:!!document.getElementById('launch'),shellState:!!window.receivedShellState};r.ok=r.width===400&&r.body===400&&r.ipc&&!r.shellState;return r})()",move|value|{
                     let _=std::fs::write(std::env::current_exe().unwrap_or_default().with_file_name("extension-popup-fixture.json"),&value);
                     let parsed=serde_json::from_str::<Value>(&value).unwrap_or_default();let _=p.send_event(Event::SmokeResult("Extension popup uses fixed viewport and opens its workshop".into(),parsed["ok"]==true));
                 })?;
@@ -985,17 +991,39 @@ impl App {
         Ok(())
     }
     pub fn smoke_wide_menu_ready(&self, wi: usize) -> Result<()> {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow},
+        };
         let popup = self.windows[wi]
             .popup
             .as_ref()
             .context("Menu disappeared")?;
+        let page = self.windows[wi].tabs[self.active_index(wi).context("No active tab")?]
+            .view
+            .as_ref()
+            .context("No page WebView")?;
+        let mut page_host = HWND::default();
+        let mut popup_host = HWND::default();
+        unsafe {
+            page.controller().ParentWindow(&mut page_host)?;
+            popup.controller().ParentWindow(&mut popup_host)?;
+            let mut sibling = page_host;
+            loop {
+                sibling =
+                    GetWindow(sibling, GW_HWNDPREV).context("Menu is behind the page WebView")?;
+                if sibling == popup_host {
+                    break;
+                }
+            }
+        }
         let position = popup
             .bounds()?
             .position
             .to_logical::<f64>(self.windows[wi].window.scale_factor());
         anyhow::ensure!(position.x >= 280., "Unified menu still overlaps sidebar");
         let proxy = self.proxy.clone();
-        popup.evaluate_script_with_callback("(()=>{const m=document.getElementById('popup-menu');return getComputedStyle(m).display==='grid'&&[...m.querySelectorAll('button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight)})()",move|value|{let _=proxy.send_event(Event::SmokeResult("Unified menu opens beside the sidebar and fits".into(),value=="true"));})?;
+        popup.evaluate_script_with_callback("(()=>{const m=document.getElementById('popup-menu');return getComputedStyle(m).display==='grid'&&[...m.querySelectorAll('button')].every(b=>b.getBoundingClientRect().bottom<=innerHeight)})()",move|value|{let _=proxy.send_event(Event::SmokeResult("Unified menu opens above the site and fits beside the sidebar".into(),value=="true"));})?;
         Ok(())
     }
     fn begin_download_smoke(&mut self) -> Result<()> {

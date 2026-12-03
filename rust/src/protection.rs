@@ -5,9 +5,9 @@ use adblock::{
     request::Request,
 };
 use anyhow::Result;
+use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     io::{Cursor, Read},
     rc::Rc,
 };
@@ -22,8 +22,12 @@ pub struct Protection {
     mining: Engine,
     fingerprints: Engine,
     pub blocked: Cell<u64>,
-    scripts: RefCell<HashMap<usize, String>>,
-    youtube_scripts: RefCell<HashMap<usize, String>>,
+}
+#[derive(Default)]
+pub struct PageProtection {
+    cookies: Option<(bool, bool)>,
+    youtube: Option<(Value, Option<HSTRING>)>,
+    fingerprint: Option<HSTRING>,
 }
 fn engine(text: String) -> Engine {
     let mut set = FilterSet::new(false);
@@ -46,8 +50,6 @@ impl Protection {
             mining: engine(read("nocoin.txt")?),
             fingerprints: engine(read("fingerprinting.txt")?),
             blocked: Cell::new(0),
-            scripts: RefCell::new(HashMap::new()),
-            youtube_scripts: RefCell::new(HashMap::new()),
         })
     }
     pub fn blocked_request(
@@ -59,12 +61,7 @@ impl Protection {
         kind: &str,
         method: &str,
     ) -> bool {
-        let Ok(request) = Request::new(url, source, kind, method) else {
-            return false;
-        };
-        let ads = policy.adblock_enabled
-            && !crate::privacy::origin(source)
-                .is_ok_and(|o| policy.adblock_exceptions.contains(&o));
+        let ads = policy.blocks_ads(source);
         let custom = policy.tracking_mode == "custom";
         let strict = policy.tracking_mode == "strict";
         let content = if custom {
@@ -78,14 +75,18 @@ impl Protection {
         } else {
             true
         };
-        let fixes = custom && policy.basic_site_fixes && is_service(url, false);
-        let minor =
-            custom && policy.basic_site_fixes && policy.minor_site_fixes && is_service(url, true);
+        let content = content
+            && !(custom
+                && policy.basic_site_fixes
+                && (is_service(url, false) || (policy.minor_site_fixes && is_service(url, true))));
+        if !(ads || content || miner || known) {
+            return false;
+        }
+        let Ok(request) = Request::new(url, source, kind, method) else {
+            return false;
+        };
         (ads && self.ads.check_network_request(&request).should_block())
-            || (content
-                && !fixes
-                && !minor
-                && self.tracking.check_network_request(&request).should_block())
+            || (content && self.tracking.check_network_request(&request).should_block())
             || (miner && self.mining.check_network_request(&request).should_block())
             || (known
                 && self
@@ -100,9 +101,7 @@ impl Protection {
         classes: &[String],
         ids: &[String],
     ) -> String {
-        if !policy.adblock_enabled
-            || crate::privacy::origin(url).is_ok_and(|o| policy.adblock_exceptions.contains(&o))
-        {
+        if !policy.blocks_ads(url) {
             return "document.getElementById('slim-adblock-style')?.remove()".into();
         }
         let resources = self.ads.url_cosmetic_resources(url);
@@ -114,13 +113,10 @@ impl Protection {
                 &resources.exceptions,
             ));
         }
-        let selectors = selectors
+        let groups = selectors
             .into_iter()
             .filter(|s| !s.contains(":has-text("))
-            .collect::<Vec<_>>();
-        let groups = selectors
-            .chunks(150)
-            .map(|g| format!("{}{{display:none!important}}", g.join(",")))
+            .map(|selector| format!("{selector}{{display:none!important}}"))
             .collect::<String>();
         format!(
             "(()=>{{let s=document.getElementById('slim-adblock-style');if(!s){{s=document.createElement('style');s.id='slim-adblock-style';(document.head||document.documentElement).append(s)}}s.textContent={}}})()",
@@ -128,15 +124,11 @@ impl Protection {
         )
     }
 }
-pub fn youtube_script(policy: &PrivacySettings) -> String {
-    format!(
-        "({})({})",
-        include_str!("../ui/youtube-guard.js"),
-        serde_json::json!({
-            "enabled": policy.adblock_enabled,
-            "exceptions": policy.adblock_exceptions,
-        })
-    )
+fn youtube_policy(policy: &PrivacySettings) -> Value {
+    serde_json::json!({
+        "enabled": policy.adblock_enabled && policy.youtube_adblock_enabled,
+        "exceptions": policy.adblock_exceptions,
+    })
 }
 fn is_service(url: &str, minor: bool) -> bool {
     let host = url::Url::parse(url)
@@ -186,7 +178,7 @@ pub fn hook(
                 };
                 let request = args.Request()?;
                 let url = engine::string(|p| request.Uri(p))?;
-                if !model::is_web(&url) {
+                if !model::is_web(&url) && !url.starts_with("ws://") && !url.starts_with("wss://") {
                     return Ok(());
                 }
                 let source = engine::string(|p| core.Source(p)).unwrap_or_default();
@@ -212,6 +204,8 @@ pub fn hook(
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
                     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
                     | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
                     _ => "other",
                 };
                 let method = engine::string(|p| request.Method(p))?;
@@ -219,7 +213,7 @@ pub fn hook(
                     let response = environment.CreateWebResourceResponse(
                         None,
                         403,
-                        &HSTRING::from("Blocked by Slim Browser"),
+                        &HSTRING::from("Forbidden"),
                         &HSTRING::from("Content-Type: text/plain\r\nCache-Control: no-store"),
                     )?;
                     args.SetResponse(&response)?;
@@ -236,50 +230,48 @@ pub fn apply(
     view: &WebView,
     policy: &PrivacySettings,
     private: bool,
-    protection: Rc<Protection>,
+    scripts: &mut PageProtection,
     proxy: EventLoopProxy<Event>,
     id: WindowId,
 ) -> Result<()> {
     let core = view.webview();
+    let live_update = scripts.cookies.is_some();
     let cookies =
         policy.tracking_mode == "strict" || (policy.tracking_mode == "custom" && policy.cookies);
-    let params=serde_json::json!({"enableThirdPartyCookieRestriction":cookies,"disableThirdPartyCookieMetadata":cookies&&policy.cookie_mode=="strict","disableThirdPartyCookieHeuristics":cookies&&policy.cookie_mode=="strict"}).to_string();
-    call(
-        &core,
-        "Network.setCookieControls",
-        &params,
-        proxy.clone(),
-        id,
-    )?;
-    let key = core.as_raw() as usize;
-    if let Some(script) = protection.youtube_scripts.borrow_mut().remove(&key) {
-        unsafe {
-            core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(script))?;
-        }
+    let strict = cookies && (policy.tracking_mode == "strict" || policy.cookie_mode == "strict");
+    if scripts.cookies != Some((cookies, strict)) {
+        let params = serde_json::json!({
+            "enableThirdPartyCookieRestriction": cookies,
+            "disableThirdPartyCookieMetadata": strict,
+            "disableThirdPartyCookieHeuristics": strict,
+        });
+        call(
+            &core,
+            "Network.setCookieControls",
+            &params.to_string(),
+            proxy,
+            id,
+        )?;
+        scripts.cookies = Some((cookies, strict));
     }
-    let source = youtube_script(policy);
-    let target = core.clone();
-    let future_source = source.clone();
-    let youtube_protection = protection.clone();
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
-        Box::new(move |handler| unsafe {
-            target
-                .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(future_source), &handler)
-                .map_err(Into::into)
-        }),
-        Box::new(move |result, identifier| {
-            result?;
-            youtube_protection
-                .youtube_scripts
-                .borrow_mut()
-                .insert(key, identifier.to_string());
-            Ok(())
-        }),
-    )?;
-    view.evaluate_script(&source)?;
-    if let Some(script) = protection.scripts.borrow_mut().remove(&key) {
-        unsafe {
-            core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(script))?;
+
+    let youtube = youtube_policy(policy);
+    if scripts.youtube.as_ref().map(|(current, _)| current) != Some(&youtube) {
+        let was_enabled = scripts.youtube.as_ref().is_some_and(|(_, id)| id.is_some());
+        let enabled = youtube["enabled"] == true;
+        if let Some((_, Some(script))) = &scripts.youtube {
+            unsafe { core.RemoveScriptToExecuteOnDocumentCreated(script)? };
+        }
+        scripts.youtube = None;
+        let source = format!("({})({youtube})", include_str!("../ui/youtube-guard.js"));
+        let registered = if enabled {
+            Some(register(&core, &source)?)
+        } else {
+            None
+        };
+        scripts.youtube = Some((youtube, registered));
+        if live_update && (enabled || was_enabled) {
+            view.evaluate_script(&source)?;
         }
     }
     let enabled = policy.tracking_mode == "strict"
@@ -287,27 +279,37 @@ pub fn apply(
             && policy.suspected_fingerprints
             && (private || policy.fingerprinting_scope == "always"));
     if enabled {
-        let target = core.clone();
-        let source = include_str!("../ui/fingerprint-guard.js");
-        let fingerprint_protection = protection.clone();
-        AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
-            Box::new(move |handler| unsafe {
-                target
-                    .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(source), &handler)
-                    .map_err(Into::into)
-            }),
-            Box::new(move |result, identifier| {
-                result?;
-                fingerprint_protection
-                    .scripts
-                    .borrow_mut()
-                    .insert(key, identifier.to_string());
-                Ok(())
-            }),
-        )?;
-        view.evaluate_script(source)?;
+        if scripts.fingerprint.is_none() {
+            let source = include_str!("../ui/fingerprint-guard.js");
+            scripts.fingerprint = Some(register(&core, source)?);
+            if live_update {
+                view.evaluate_script(source)?;
+            }
+        }
+    } else if let Some(script) = &scripts.fingerprint {
+        unsafe { core.RemoveScriptToExecuteOnDocumentCreated(script)? };
+        scripts.fingerprint = None;
     }
     Ok(())
+}
+fn register(core: &ICoreWebView2, source: &str) -> Result<HSTRING> {
+    let target = core.clone();
+    let source = HSTRING::from(source);
+    let id = Rc::new(Cell::new(HSTRING::new()));
+    let completed = id.clone();
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            target
+                .AddScriptToExecuteOnDocumentCreated(&source, &handler)
+                .map_err(Into::into)
+        }),
+        Box::new(move |result, identifier| {
+            result?;
+            completed.set(identifier.into());
+            Ok(())
+        }),
+    )?;
+    Ok(id.take())
 }
 fn call(
     core: &ICoreWebView2,
@@ -395,5 +397,17 @@ mod tests {
             "script",
             "GET"
         ));
+    }
+    #[test]
+    fn youtube_preference_migrates_and_respects_the_main_switch() {
+        let mut policy: PrivacySettings =
+            serde_json::from_str(r#"{"AdblockEnabled":true}"#).unwrap();
+        assert_eq!(youtube_policy(&policy)["enabled"], true);
+        policy.youtube_adblock_enabled = false;
+        assert_eq!(youtube_policy(&policy)["enabled"], false);
+        assert!(policy.blocks_ads("https://example.com"));
+        policy.youtube_adblock_enabled = true;
+        policy.adblock_enabled = false;
+        assert_eq!(youtube_policy(&policy)["enabled"], false);
     }
 }

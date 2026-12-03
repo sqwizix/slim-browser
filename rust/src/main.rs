@@ -21,6 +21,7 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 use tao::{
@@ -88,6 +89,7 @@ struct Tab {
     url: String,
     title: String,
     view: Option<WebView>,
+    protection: protection::PageProtection,
     loading: bool,
     background_since: Instant,
     downloads: usize,
@@ -114,7 +116,6 @@ struct BrowserWindow {
     shell: WebView,
     popup: Option<WebView>,
     popup_cache: Option<WebView>,
-    popup_loaded: bool,
     popup_session: u64,
     service: Option<WebView>,
     tabs: Vec<Tab>,
@@ -193,21 +194,24 @@ struct App {
     last_blocked: u64,
 }
 
-fn html() -> String {
-    include_str!("../ui/index.html")
-        .replace("/*__STYLE__*/", include_str!("../ui/style.css"))
-        .replace(
-            "/*__SCRIPT__*/",
-            &format!(
-                "{}\n{}\n{}",
-                include_str!("../ui/i18n.js").replace(
-                    "/*__TRANSLATIONS__*/",
-                    include_str!("../ui/locales/en.json")
+fn html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| {
+        include_str!("../ui/index.html")
+            .replace("/*__STYLE__*/", include_str!("../ui/style.css"))
+            .replace(
+                "/*__SCRIPT__*/",
+                &format!(
+                    "{}\n{}\n{}",
+                    include_str!("../ui/i18n.js").replace(
+                        "/*__TRANSLATIONS__*/",
+                        include_str!("../ui/locales/en.json")
+                    ),
+                    include_str!("../ui/privacy.js"),
+                    include_str!("../ui/app.js")
                 ),
-                include_str!("../ui/privacy.js"),
-                include_str!("../ui/app.js")
-            ),
-        )
+            )
+    })
 }
 const UI_ORIGIN: &str = "https://slim-ui.localhost/";
 fn popup_size(kind: &str) -> (f64, f64) {
@@ -276,12 +280,11 @@ impl App {
             .with_transparent(true)
             .with_devtools(false)
             .with_general_autofill_enabled(false)
-            .with_additional_browser_args(engine::UI_ARGS)
             .with_custom_protocol("slim-ui".into(), |_, _| {
                 wry::http::Response::builder()
                     .header("Content-Type", "text/html; charset=utf-8")
                     .header("Cache-Control", "no-store")
-                    .body(std::borrow::Cow::Owned(html().into_bytes()))
+                    .body(std::borrow::Cow::Borrowed(html().as_bytes()))
                     .unwrap()
             })
             .with_https_scheme(true)
@@ -330,10 +333,8 @@ impl App {
         let id = window.id();
         let settings = self.store.borrow().settings.clone();
         platform::material(&window, settings.glass, settings.dark_mode);
-        let shell = self
-            .ui_builder(id, false)
-            .with_bounds(rect(0., 0., 1280., 850.))
-            .build(&window)?;
+        // Wry sizes a top-level WebView to its parent and tracks WM_SIZE.
+        let shell = self.ui_builder(id, false).build(&window)?;
         engine::configure(&shell, &settings, true)?;
         engine::shortcuts(&shell, id, self.proxy.clone(), true)?;
         platform::custom_frame(&window)?;
@@ -347,7 +348,6 @@ impl App {
             shell,
             popup: None,
             popup_cache: None,
-            popup_loaded: false,
             popup_session: 0,
             service: None,
             tabs: vec![],
@@ -395,6 +395,7 @@ impl App {
                         url: page.url,
                         title: page.title,
                         view: None,
+                        protection: protection::PageProtection::default(),
                         loading: false,
                         background_since: Instant::now(),
                         downloads: 0,
@@ -492,12 +493,17 @@ impl App {
         for wi in 0..self.windows.len() {
             let w = &mut self.windows[wi];
             let finished = if let Some(motion) = &mut w.motion {
+                let before = motion.spring.value.map(f64::round);
                 let settled = motion
                     .spring
                     .step(now.duration_since(motion.previous).as_secs_f64());
                 motion.previous = now;
-                platform::place_window(&w.window, motion.spring.value)?;
-                settled || now.duration_since(motion.started) > Duration::from_millis(350)
+                let done =
+                    settled || now.duration_since(motion.started) > Duration::from_millis(350);
+                if !done && motion.spring.value.map(f64::round) != before {
+                    platform::place_window(&w.window, motion.spring.value)?;
+                }
+                done
             } else {
                 false
             };
@@ -528,11 +534,6 @@ impl App {
             w.shell
                 .evaluate_script(&format!("window.setWindowState?.({edge})"))?;
         }
-        let size = w
-            .window
-            .inner_size()
-            .to_logical::<f64>(w.window.scale_factor());
-        w.shell.set_bounds(rect(0., 0., size.width, size.height))?;
         for t in &w.tabs {
             let visible = Some(t.id) == w.active && w.view.is_none();
             let changed = t.active.replace(visible) != visible;
@@ -553,6 +554,7 @@ impl App {
         if let Some(p) = &w.popup {
             let (width, height) = self.popup_dimensions(wi, &w.popup_kind);
             p.set_bounds(self.popup_bounds(wi, width, height))?;
+            engine::raise_popup(p)?;
         }
         Ok(())
     }
@@ -643,7 +645,7 @@ impl App {
         let state = json!({"blockedRequests":self.protection.blocked.get(),"storageBytes":w.storage_bytes,"permissions":permissions,"permissionCategories":privacy::CATEGORIES,"siteData":w.site_data,"settings":store.settings,"catalog":self.catalog,"catalogLoading":self.catalog_loading,"pendingInstall":w.pending_install,"storeBusy":w.store_busy,"dnsRestartRequired":store.settings.dns!=self.active_dns,"tabs":tabs,"active":w.active,"private":w.private,"view":w.view,"status":w.status,"busy":w.busy,"menuOpen":w.popup.is_some(),"popupMode":w.popup_kind,"popupSession":w.popup_session,"wideMenu":wide_menu,"folders":folders,"folderEdit":w.folder_edit,"folderRename":w.folder_rename,"menuTab":w.menu_tab,"transfers":transfers,"edgeToEdge":platform::edge_to_edge(&w.window),"translationLanguages":model::TRANSLATION_LANGUAGES,"searchEngines":model::SEARCH_ENGINES,"pageLeft":page_left,"pageTop":page_top,"bookmarks":bookmarks,"history":history,"credentials":credentials,"extensions":w.extensions,"canBack":can_back,"canForward":can_forward});
         let script = format!("window.renderState?.({state})");
         w.shell.evaluate_script(&script)?;
-        if let Some(p) = &w.popup {
+        if let Some(p) = w.popup.as_ref().filter(|_| w.popup_kind != "extension") {
             p.evaluate_script(&script)?;
         }
         Ok(())
@@ -669,6 +671,7 @@ impl App {
             url,
             title: "Новая вкладка".into(),
             view: None,
+            protection: protection::PageProtection::default(),
             loading: false,
             background_since: Instant::now(),
             downloads: 0,
@@ -844,11 +847,12 @@ impl App {
             self.windows[wi].private,
             self.environment.clone(),
         )?;
+        let mut page_protection = protection::PageProtection::default();
         protection::apply(
             &view,
             &self.store.borrow().settings.privacy,
             self.windows[wi].private,
-            self.protection.clone(),
+            &mut page_protection,
             self.proxy.clone(),
             id,
         )?;
@@ -859,6 +863,7 @@ impl App {
         self.windows[wi].tabs[ti].loading = true;
         view.load_url(&url)?;
         self.windows[wi].tabs[ti].view = Some(view);
+        self.windows[wi].tabs[ti].protection = page_protection;
         Ok(())
     }
     fn navigate(&mut self, wi: usize, input: &str) -> Result<()> {
@@ -1079,7 +1084,6 @@ impl App {
         }
         self.windows[wi].popup_kind = kind.to_owned();
         self.windows[wi].popup_session += 1;
-        let id = self.windows[wi].window.id();
         // Keep one trusted panel per window; extension views never enter this cache.
         self.warm_popup(wi)?;
         let (width, height) = self.popup_dimensions(wi, kind);
@@ -1091,31 +1095,15 @@ impl App {
         popup.set_bounds(self.popup_bounds(wi, width, height))?;
         self.windows[wi].popup = Some(popup);
         self.sync(wi)?;
-        if self.windows[wi].popup_loaded {
-            let proxy = self.proxy.clone();
-            self.windows[wi]
-                .popup
-                .as_ref()
-                .unwrap()
-                .evaluate_script_with_callback("true", move |_| {
-                    let _ = proxy.send_event(Event::Ipc(id, true, r#"{"cmd":"ready"}"#.into()));
-                })?;
-        }
         if kind == "page" && !self.windows[wi].private {
             self.load_extensions(wi)?;
         }
         Ok(())
     }
-    fn popup_ready(&mut self, wi: usize) -> Result<()> {
-        if self.windows[wi].popup_kind == "extension" {
-            return Ok(());
-        }
-        self.windows[wi].popup_loaded = true;
-        let Some(popup) = &self.windows[wi].popup else {
-            return Ok(());
-        };
+    fn show_popup(&self, popup: &WebView) -> Result<()> {
         // Wait for the packaged document to load before taking focus. The
         // originating button can still own focus while its click is completing.
+        engine::raise_popup(popup)?;
         popup.set_visible(true)?;
         popup.focus()?;
         popup.evaluate_script("window.revealPopup?.();window.focusPopup?.()")?;
@@ -1670,6 +1658,7 @@ impl App {
         Ok(())
     }
     fn change_setting(&mut self, key: &str, value: &Value, commit: bool) -> Result<()> {
+        let mut cosmetic_changed = false;
         {
             let mut store = self.store.borrow_mut();
             let s = &mut store.settings;
@@ -1699,7 +1688,10 @@ impl App {
                     }
                 }
                 "Privacy" => {
-                    s.privacy = serde_json::from_value(value.clone())?;
+                    let privacy: privacy::PrivacySettings = serde_json::from_value(value.clone())?;
+                    cosmetic_changed = s.privacy.adblock_enabled != privacy.adblock_enabled
+                        || s.privacy.adblock_exceptions != privacy.adblock_exceptions;
+                    s.privacy = privacy;
                 }
                 "SidebarVisible" => {
                     s.sidebar_visible = value.as_bool().context("Ожидался переключатель")?
@@ -1742,46 +1734,55 @@ impl App {
                 store.save_settings()?;
             }
         }
-        if matches!(
-            key,
-            "Glass" | "DarkMode" | "Zoom" | "SiteColorScheme" | "Privacy"
-        ) {
+        if matches!(key, "Glass" | "DarkMode" | "Zoom" | "SiteColorScheme") {
             let settings = self.store.borrow().settings.clone();
             for w in &self.windows {
+                platform::material(&w.window, settings.glass, settings.dark_mode);
+                engine::apply_appearance(&w.shell, &settings, true)?;
+                for popup in [&w.popup, &w.popup_cache].into_iter().flatten() {
+                    engine::apply_appearance(popup, &settings, true)?;
+                }
+                if let Some(service) = &w.service {
+                    engine::apply_appearance(service, &settings, false)?;
+                }
+                for view in w.tabs.iter().filter_map(|tab| tab.view.as_ref()) {
+                    engine::apply_appearance(view, &settings, false)?;
+                }
+            }
+        }
+        if key == "Privacy" {
+            let settings = self.store.borrow().settings.privacy.clone();
+            for w in &mut self.windows {
                 let rules = if w.private {
                     w.private_permissions.borrow().clone()
                 } else {
-                    settings.privacy.permissions.clone()
+                    settings.permissions.clone()
                 };
-                platform::material(&w.window, settings.glass, settings.dark_mode);
-                engine::configure(&w.shell, &settings, true)?;
-                if let Some(p) = &w.popup {
-                    engine::configure(p, &settings, true)?;
-                }
-                if let Some(p) = &w.popup_cache {
-                    engine::configure(p, &settings, true)?;
-                }
                 if let Some(service) = &w.service {
-                    engine::configure(service, &settings, false)?;
+                    privacy::apply(&service.webview(), &settings)?;
                 }
-                for tab in &w.tabs {
+                if let Some(popup) = w.popup.as_ref().filter(|_| w.popup_kind == "extension") {
+                    privacy::apply(&popup.webview(), &settings)?;
+                }
+                for tab in &mut w.tabs {
                     if let Some(v) = &tab.view {
-                        engine::configure(v, &settings, false)?;
+                        privacy::apply(&v.webview(), &settings)?;
                         protection::apply(
                             v,
-                            &settings.privacy,
+                            &settings,
                             w.private,
-                            self.protection.clone(),
+                            &mut tab.protection,
                             self.proxy.clone(),
                             w.window.id(),
                         )?;
-                        privacy::apply_audio(
-                            &v.webview(),
-                            &settings.privacy,
-                            &rules,
-                            &tab.url,
-                            tab.muted,
-                        )?;
+                        privacy::apply_audio(&v.webview(), &settings, &rules, &tab.url, tab.muted)?;
+                    }
+                }
+            }
+            if cosmetic_changed {
+                for w in &self.windows {
+                    for tab in &w.tabs {
+                        self.refresh_cosmetic(w.window.id(), tab)?;
                     }
                 }
             }
@@ -1793,6 +1794,34 @@ impl App {
             return Ok(());
         }
         self.sync_all()
+    }
+    fn refresh_cosmetic(&self, id: WindowId, tab: &Tab) -> Result<()> {
+        let Some(view) = &tab.view else { return Ok(()) };
+        if !self.store.borrow().settings.privacy.blocks_ads(&tab.url) {
+            view.evaluate_script("document.getElementById('slim-adblock-style')?.remove()")?;
+            return Ok(());
+        }
+        let proxy = self.proxy.clone();
+        let tab_id = tab.id;
+        let url = tab.url.clone();
+        view.evaluate_script_with_callback(
+            r#"(() => {
+                const classes = new Set(), ids = new Set();
+                for (const node of document.querySelectorAll('[class], [id]')) {
+                    if (node.id && ids.size < 10000) ids.add(node.id);
+                    for (const name of node.classList) {
+                        if (classes.size >= 10000) break;
+                        classes.add(name);
+                    }
+                    if (classes.size >= 10000 && ids.size >= 10000) break;
+                }
+                return {classes:[...classes],ids:[...ids]};
+            })()"#,
+            move |value| {
+                let _ = proxy.send_event(Event::CosmeticNodes(id, tab_id, url.clone(), value));
+            },
+        )?;
+        Ok(())
     }
     fn command(
         &mut self,
@@ -2086,6 +2115,16 @@ impl App {
                 &message["value"],
                 message["commit"].as_bool().unwrap_or(true),
             )?,
+            "privacy_setting" => {
+                let mut privacy = serde_json::to_value(&self.store.borrow().settings.privacy)?;
+                for (key, value) in message["changes"]
+                    .as_object()
+                    .context("Неизвестная настройка")?
+                {
+                    *privacy.get_mut(key).context("Неизвестная настройка")? = value.clone();
+                }
+                self.change_setting("Privacy", &privacy, true)?;
+            }
             "bookmark" => {
                 if let Some(ti) = self.active_index(wi) {
                     let t = &self.windows[wi].tabs[ti];
@@ -2528,33 +2567,29 @@ impl App {
             Event::Ipc(id, popup, text) => {
                 if let Some(wi) = self.index(id) {
                     let message: Value = serde_json::from_str(&text)?;
+                    if popup && message["cmd"] == "popup_present" {
+                        let w = &self.windows[wi];
+                        if let Some(view) = w.popup.as_ref().filter(|_| {
+                            w.popup_kind != "extension"
+                                && message["session"].as_u64() == Some(w.popup_session)
+                        }) {
+                            self.show_popup(view)?;
+                            match self.smoke.as_ref().map(|s| s.phase) {
+                                Some(50) => self.smoke_menu_ready(wi)?,
+                                Some(51) => self.smoke_wide_menu_ready(wi)?,
+                                Some(80..=82) => self.smoke_refinement_menu_ready(wi)?,
+                                _ => {}
+                            }
+                        }
+                        return Ok(());
+                    }
                     if popup
                         && !matches!(message["cmd"].as_str(), Some("ready" | "download_action"))
                     {
                         self.close_popup(wi)?;
                     }
                     let ready = message["cmd"] == "ready" && !popup;
-                    let popup_ready = message["cmd"] == "ready" && popup;
                     self.command(wi, message, target)?;
-                    if popup_ready {
-                        self.popup_ready(wi)?;
-                        if self.windows[wi].popup.is_some()
-                            && self.smoke.as_ref().is_some_and(|s| s.phase == 50)
-                        {
-                            self.smoke_menu_ready(wi)?;
-                        } else if self.windows[wi].popup.is_some()
-                            && self.smoke.as_ref().is_some_and(|s| s.phase == 51)
-                        {
-                            self.smoke_wide_menu_ready(wi)?;
-                        } else if self.windows[wi].popup.is_some()
-                            && self
-                                .smoke
-                                .as_ref()
-                                .is_some_and(|s| matches!(s.phase, 80..=82))
-                        {
-                            self.smoke_refinement_menu_ready(wi)?;
-                        }
-                    }
                     if ready && self.smoke.is_none() {
                         let _ = self.proxy.send_event(Event::WarmPopup(id));
                     }
@@ -2663,10 +2698,7 @@ impl App {
                         .find(|t| t.id == tab && t.url == url)
                     {
                         if let Some(view) = &t.view {
-                            let data = serde_json::from_str::<String>(&value)
-                                .ok()
-                                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                                .unwrap_or_default();
+                            let data = serde_json::from_str::<Value>(&value).unwrap_or_default();
                             let get = |key: &str| {
                                 data[key]
                                     .as_array()
@@ -2830,27 +2862,7 @@ impl App {
                                     )?;
                                 }
                             }
-                            let guard = {
-                                let p = &self.store.borrow().settings.privacy;
-                                p.tracking_mode == "strict"
-                                    || (p.tracking_mode == "custom"
-                                        && p.suspected_fingerprints
-                                        && (self.windows[wi].private
-                                            || p.fingerprinting_scope == "always"))
-                            };
-                            if guard {
-                                if let Some(view) = &self.windows[wi].tabs[ti].view {
-                                    view.evaluate_script(include_str!(
-                                        "../ui/fingerprint-guard.js"
-                                    ))?;
-                                }
-                            }
-                            if let Some(view) = &self.windows[wi].tabs[ti].view {
-                                let p = self.proxy.clone();
-                                let id = self.windows[wi].window.id();
-                                let expected = url.clone();
-                                view.evaluate_script_with_callback("JSON.stringify({classes:[...new Set([...document.querySelectorAll('[class]')].flatMap(n=>[...n.classList]))].slice(0,10000),ids:[...document.querySelectorAll('[id]')].map(n=>n.id).slice(0,10000)})",move|value|{let _=p.send_event(Event::CosmeticNodes(id,tab,expected.clone(),value));})?;
-                            }
+                            self.refresh_cosmetic(id, &self.windows[wi].tabs[ti])?;
                             self.autofill(wi, ti)?;
                             self.smoke_page(wi, ti)?;
                         }
@@ -3093,7 +3105,11 @@ impl App {
         let blocked = self.protection.blocked.get();
         if blocked != self.last_blocked {
             self.last_blocked = blocked;
-            self.sync_all()?;
+            for (wi, window) in self.windows.iter().enumerate() {
+                if window.view.as_deref() == Some("privacy") {
+                    self.sync(wi)?;
+                }
+            }
         }
         let update_theme = {
             let store = self.store.borrow();
