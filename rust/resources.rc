@@ -1,8 +1,8 @@
 #pragma code_page(65001)
 1 ICON "assets/SlimBrowser.ico"
 1 VERSIONINFO
- FILEVERSION 0,5,0,0
- PRODUCTVERSION 0,5,0,0
+ FILEVERSION 0,5,1,0
+ PRODUCTVERSION 0,5,1,0
  FILEOS 0x40004L
  FILETYPE 0x1L
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "Slim Browser\0"
    VALUE "ProductName", "Slim Browser\0"
-   VALUE "ProductVersion", "0.5.0\0"
-   VALUE "FileVersion", "0.5.0\0"
+   VALUE "ProductVersion", "0.5.1\0"
+   VALUE "FileVersion", "0.5.1\0"
    VALUE "OriginalFilename", "SlimBrowser.exe\0"
   END
  END

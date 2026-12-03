@@ -50,7 +50,7 @@ Slim Browser может выгружать неактивные страницы
 
 ## Установка
 
-1. Откройте [Releases](https://github.com/sqwizix/slim-browser/releases/latest) и скачайте **SlimBrowser-0.5.0-Setup.msi**.
+1. Откройте [Releases](https://github.com/sqwizix/slim-browser/releases/latest) и скачайте **SlimBrowser-0.5.1-Setup.msi**.
 2. На компьютере с **Windows 11 x64** установите [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), если он отсутствует.
 3. Запустите MSI и откройте **Slim Browser** из меню «Пуск».
 4. По желанию: Настройки → Основные → **Выбрать Slim Browser в Windows**, затем выберите привязки HTTP, HTTPS и HTML в системном окне.
@@ -72,11 +72,11 @@ Slim Browser может выгружать неактивные страницы
 ```powershell
 git clone https://github.com/sqwizix/slim-browser.git
 cd slim-browser
-.\build-rust.ps1 -Test -OutputDirectory artifacts/SlimBrowser-0.5.0
+.\build-rust.ps1 -Test -OutputDirectory artifacts/SlimBrowser-0.5.1
 node --test rust/ui/*.test.cjs rust/tests/*.test.cjs
 ```
 
-Результат: `artifacts/SlimBrowser-0.5.0/SlimBrowser-Rust.exe`.
+Результат: `artifacts/SlimBrowser-0.5.1/SlimBrowser-Rust.exe`.
 Параметр `-Test` запускает модульные тесты Rust и интеграционную проверку реального
 WebView2 в изолированном профиле. Подробности — в [руководстве разработчика](rust/README.md).
 

@@ -51,7 +51,7 @@ are not available yet.
 
 ## Install
 
-1. Download **SlimBrowser-0.5.0-Setup.msi** from [Releases](https://github.com/sqwizix/slim-browser/releases/latest).
+1. Download **SlimBrowser-0.5.1-Setup.msi** from [Releases](https://github.com/sqwizix/slim-browser/releases/latest).
 2. Install [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it is missing on your **Windows 11 x64** computer.
 3. Run the MSI, then open **Slim Browser** from the Start menu.
 4. Optional: Settings → General → **Choose Slim Browser in Windows**, then select HTTP, HTTPS and HTML associations in Windows.
@@ -73,11 +73,11 @@ Use Node.js 22+ for JavaScript tests and Python 3.11+ for the notices tool.
 ```powershell
 git clone https://github.com/sqwizix/slim-browser.git
 cd slim-browser
-.\build-rust.ps1 -Test -OutputDirectory artifacts/SlimBrowser-0.5.0
+.\build-rust.ps1 -Test -OutputDirectory artifacts/SlimBrowser-0.5.1
 node --test rust/ui/*.test.cjs rust/tests/*.test.cjs
 ```
 
-Output: `artifacts/SlimBrowser-0.5.0/SlimBrowser-Rust.exe`.
+Output: `artifacts/SlimBrowser-0.5.1/SlimBrowser-Rust.exe`.
 The `-Test` option runs Rust tests and a real WebView2 smoke test in an isolated profile.
 See the [development guide](rust/README.md) for linting, packaging and source layout.
 

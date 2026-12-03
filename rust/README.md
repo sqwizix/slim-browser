@@ -15,7 +15,7 @@ Build Tools and Windows SDK. Node.js 22+ runs UI tests; Python 3.11+ generates n
 From the repository root:
 
 ```powershell
-.\build-rust.ps1 -Test -OutputDirectory artifacts/SlimBrowser-0.5.0
+.\build-rust.ps1 -Test -OutputDirectory artifacts/SlimBrowser-0.5.1
 node --test rust/ui/*.test.cjs rust/tests/*.test.cjs
 ```
 
@@ -39,7 +39,7 @@ From the repository root, after building:
 
 ```powershell
 python packaging/make-notices.py
-.\packaging\build-installer.ps1 -BrowserExe .\artifacts\SlimBrowser-0.5.0\SlimBrowser-Rust.exe -OutputDirectory .\artifacts\release
+.\packaging\build-installer.ps1 -BrowserExe .\artifacts\SlimBrowser-0.5.1\SlimBrowser-Rust.exe -OutputDirectory .\artifacts\release
 ```
 
 The notices archive is checked in for redistribution. Update Cargo version,

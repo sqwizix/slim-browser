@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 — 2026-12-03
+
+- Fixed browser menus opening behind the active website.
+- Improved tab updates, folder animations and scrolling to the active tab.
+- Added quick links in privacy settings and a separate YouTube ad-blocking switch.
+- Improved handling of video ads, sponsored recommendations and Shorts.
+- Added an MSI upgrade path from older versions that keeps the existing install directory.
+
 ## 0.5.0 — 2026-11-07
 
 - Added English interface localization alongside Russian, including settings,

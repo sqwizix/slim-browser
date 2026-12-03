@@ -1,8 +1,16 @@
 ﻿param(
-    [string]$BrowserExe = (Join-Path $PSScriptRoot '../artifacts/SlimBrowser-0.5.0-final/SlimBrowser-Rust.exe'),
+    [string]$BrowserExe = (Join-Path $PSScriptRoot '../artifacts/SlimBrowser-0.5.1/SlimBrowser-Rust.exe'),
     [string]$OutputDirectory = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Slim Browser/Установщик')
 )
 $ErrorActionPreference = 'Stop'
+$version = '0.5.1'
+$productCode = '{98F16C7A-72B5-407B-AC71-0E6D768E9B8C}'
+$upgradeCode = '{4CD682E3-217D-4D48-A463-C63C66E989D8}'
+$packageName = "SlimBrowser-$version-Setup.msi"
+$exeVersion = (Get-Item -LiteralPath $BrowserExe).VersionInfo
+if ($exeVersion.FileVersion -ne $version -or $exeVersion.ProductVersion -ne $version) {
+    throw "Expected a Slim Browser $version executable."
+}
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('SlimBrowser-package-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -29,7 +37,7 @@ try { & makecab.exe /F files.ddf | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'C
 $cabinetBytes = [IO.File]::ReadAllBytes((Join-Path $stage 'slim.cab'))
 if (([BitConverter]::ToUInt16($cabinetBytes, 30) -band 3) -ne 0) { throw 'Cabinet unexpectedly spans multiple disks' }
 $installer = New-Object -ComObject WindowsInstaller.Installer
-$msi = Join-Path $stage 'SlimBrowser-0.5.0-Setup.msi'
+$msi = Join-Path $stage $packageName
 $database = $installer.OpenDatabase($msi, 3)
 function Sql([string]$query) {
     $view = $database.OpenView($query)
@@ -60,19 +68,27 @@ Sql 'CREATE TABLE `RemoveFile` (`FileKey` CHAR(72) NOT NULL, `Component_` CHAR(7
 Sql 'CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)'
 Sql 'CREATE TABLE `InstallUISequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)'
 Sql 'CREATE TABLE `LaunchCondition` (`Condition` CHAR(255) NOT NULL, `Description` CHAR(255) NOT NULL LOCALIZABLE PRIMARY KEY `Condition`)'
+Sql 'CREATE TABLE `Upgrade` (`UpgradeCode` CHAR(38) NOT NULL, `VersionMin` CHAR(20), `VersionMax` CHAR(20), `Language` CHAR(255), `Attributes` LONG NOT NULL, `Remove` CHAR(255), `ActionProperty` CHAR(72) NOT NULL PRIMARY KEY `UpgradeCode`, `VersionMin`, `VersionMax`, `Language`, `Attributes`)'
+Sql 'CREATE TABLE `AppSearch` (`Property` CHAR(72) NOT NULL, `Signature_` CHAR(72) NOT NULL PRIMARY KEY `Property`, `Signature_`)'
+Sql 'CREATE TABLE `RegLocator` (`Signature_` CHAR(72) NOT NULL, `Root` SHORT NOT NULL, `Key` CHAR(255) NOT NULL, `Name` CHAR(255), `Type` SHORT PRIMARY KEY `Signature_`)'
 foreach ($entry in @(
-    @('ProductName','Slim Browser'), @('ProductVersion','0.5.0'), @('ProductLanguage','1033'),
-    @('ProductCode','{19A3D522-A542-4D14-8AF2-E48977D6421E}'), @('UpgradeCode','{4CD682E3-217D-4D48-A463-C63C66E989D8}'),
+    @('ProductName','Slim Browser'), @('ProductVersion',$version), @('ProductLanguage','1033'),
+    @('ProductCode',$productCode), @('UpgradeCode',$upgradeCode),
+    @('SecureCustomProperties','INSTALLDIR;SLIMBROWSER_OLD;SLIMBROWSER_NEWER'),
     @('Manufacturer','Slim Browser'), @('ARPNOREPAIR','1'), @('ARPNOMODIFY','1'), @('ARPPRODUCTICON','SlimIcon'),
     @('MSIINSTALLPERUSER','1'), @('INSTALLLEVEL','1'), @('REINSTALLMODE','amus')
 )) { Insert 'Property' @('Property','Value') $entry }
+Insert 'Upgrade' @('UpgradeCode','VersionMax','Attributes','ActionProperty') @($upgradeCode,$version,0,'SLIMBROWSER_OLD')
+Insert 'Upgrade' @('UpgradeCode','VersionMin','Attributes','ActionProperty') @($upgradeCode,$version,2,'SLIMBROWSER_NEWER')
+Insert 'AppSearch' @('Property','Signature_') @('INSTALLDIR','ExistingInstallDir')
+Insert 'RegLocator' @('Signature_','Root','Key','Name','Type') @('ExistingInstallDir',1,'Software\SlimBrowser','InstallDir',16)
 foreach ($entry in @(
     @('TARGETDIR',$null,'SourceDir'), @('LocalAppDataFolder','TARGETDIR','.'), @('ProgramsDir','LocalAppDataFolder','Programs'),
     @('INSTALLDIR','ProgramsDir','Slim Browser'), @('ProgramMenuFolder','TARGETDIR','.'), @('MenuDir','ProgramMenuFolder','Slim Browser'), @('DesktopFolder','TARGETDIR','.')
 )) { Insert 'Directory' @('Directory','Directory_Parent','DefaultDir') $entry }
 Insert 'Component' @('Component','ComponentId','Directory_','Attributes','KeyPath') @('Browser','{40FC1275-D52A-45D2-9CED-9B789831FF41}','INSTALLDIR',256,'BrowserExe')
 $sequence = 0
-foreach ($entry in @(@('BrowserExe','SlimBrowser.exe','0.5.0.0'),@('BrowserIcon','SlimBrowser.ico',$null),@('BrowserReadme','README.md',$null),@('ThirdPartyZip','ThirdParty.zip',$null))) {
+foreach ($entry in @(@('BrowserExe','SlimBrowser.exe',"$version.0"),@('BrowserIcon','SlimBrowser.ico',$null),@('BrowserReadme','README.md',$null),@('ThirdPartyZip','ThirdParty.zip',$null))) {
     $sequence++
     Insert 'File' @('File','Component_','FileName','FileSize','Version','Attributes','Sequence') @($entry[0],'Browser',$entry[1],[int](Get-Item -LiteralPath (Join-Path $stage $entry[1])).Length,$entry[2],512,$sequence)
 }
@@ -83,13 +99,15 @@ Insert 'Shortcut' @('Shortcut','Directory_','Name','Component_','Target','Descri
 Insert 'Registry' @('Registry','Root','Key','Name','Value','Component_') @('InstallLocation',1,'Software\SlimBrowser','InstallDir','[INSTALLDIR]','Browser')
 Insert 'RemoveFile' @('FileKey','Component_','DirProperty','InstallMode') @('RemoveMenuFolder','Browser','MenuDir',2)
 Insert 'LaunchCondition' @('Condition','Description') @('Installed OR VersionNT64','Slim Browser requires 64-bit Windows and Microsoft Edge WebView2 Runtime.')
+Insert 'LaunchCondition' @('Condition','Description') @('Installed OR NOT SLIMBROWSER_NEWER','A newer version of Slim Browser is already installed.')
 foreach ($entry in @(
-    @('LaunchConditions',100),@('CostInitialize',800),@('FileCost',900),@('CostFinalize',1000),@('InstallValidate',1400),@('InstallInitialize',1500),
+    @('FindRelatedProducts',25),@('AppSearch',50),@('LaunchConditions',100),@('CostInitialize',800),@('FileCost',900),@('CostFinalize',1000),@('InstallValidate',1400),@('InstallInitialize',1500),
     @('ProcessComponents',1600),@('UnpublishFeatures',1800),@('RemoveRegistryValues',2600),@('RemoveShortcuts',3200),@('RemoveFiles',3500),@('RemoveFolders',3600),
     @('CreateFolders',3700),@('InstallFiles',4000),@('CreateShortcuts',4500),@('WriteRegistryValues',5000),@('RegisterUser',6000),@('RegisterProduct',6100),
     @('PublishFeatures',6300),@('PublishProduct',6400),@('InstallFinalize',6600)
 )) { Insert 'InstallExecuteSequence' @('Action','Sequence') $entry }
-foreach ($entry in @(@('LaunchConditions',100),@('CostInitialize',800),@('FileCost',900),@('CostFinalize',1000),@('ExecuteAction',1300))) { Insert 'InstallUISequence' @('Action','Sequence') $entry }
+Insert 'InstallExecuteSequence' @('Action','Condition','Sequence') @('RemoveExistingProducts','SLIMBROWSER_OLD',1550)
+foreach ($entry in @(@('FindRelatedProducts',25),@('AppSearch',50),@('LaunchConditions',100),@('CostInitialize',800),@('FileCost',900),@('CostFinalize',1000),@('ExecuteAction',1300))) { Insert 'InstallUISequence' @('Action','Sequence') $entry }
 function AddStream([string]$table,[string]$keyColumn,[string]$dataColumn,[string]$key,[string]$path) {
     $view = $database.OpenView("INSERT INTO ``$table`` (``$keyColumn``,``$dataColumn``) VALUES (?,?)")
     $record = $installer.CreateRecord(2); $record.StringData(1) = $key; $record.SetStream(2,$path)
@@ -99,7 +117,7 @@ AddStream 'Icon' 'Name' 'Data' 'SlimIcon' (Join-Path $stage 'SlimBrowser.ico')
 AddStream '_Streams' 'Name' 'Data' 'slim.cab' (Join-Path $stage 'slim.cab')
 $summary = $database.SummaryInformation(20)
 $summary.Property(2) = 'Slim Browser Setup'
-$summary.Property(3) = 'Slim Browser 0.5.0'
+$summary.Property(3) = "Slim Browser $version"
 $summary.Property(4) = 'Slim Browser'
 $summary.Property(7) = 'x64;1033'
 $summary.Property(9) = '{' + [guid]::NewGuid().ToString().ToUpper() + '}'
@@ -110,6 +128,6 @@ $summary.Persist(); $database.Commit()
 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($summary)
 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($database)
 [void][Runtime.InteropServices.Marshal]::ReleaseComObject($installer)
-$output = Join-Path $OutputDirectory 'SlimBrowser-0.5.0-Setup.msi'
+$output = Join-Path $OutputDirectory $packageName
 Copy-Item -LiteralPath $msi -Destination $output -Force
 Write-Output "Installer: $output"
