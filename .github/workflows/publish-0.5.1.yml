@@ -1,0 +1,42 @@
+name: Publish Slim Browser 0.5.1
+on:
+  push:
+    branches:
+      - codex/release-0.5.1
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: a916482196e2906de72da7adbb209168bd95d96c
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          ./build-rust.ps1 -OutputDirectory artifacts/SlimBrowser-0.5.1
+          ./packaging/build-installer.ps1 -BrowserExe artifacts/SlimBrowser-0.5.1/SlimBrowser-Rust.exe -OutputDirectory artifacts/SlimBrowser-0.5.1
+      - name: Publish MSI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @'
+          ## Windows x64
+          Download **SlimBrowser-0.5.1-Setup.msi**. Close Slim Browser before running the installer. Microsoft Edge WebView2 Runtime is required.
+
+          - Fixed menus opening behind the website.
+          - Improved tab performance, animations and scrolling.
+          - Updated privacy settings and YouTube ad handling.
+          - Added an MSI upgrade path for older versions.
+          '@
+          $notesFile = Join-Path $env:RUNNER_TEMP 'slimbrowser-0.5.1.md'
+          $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
+          gh release create v0.5.1 artifacts/SlimBrowser-0.5.1/SlimBrowser-0.5.1-Setup.msi --repo sqwizix/slim-browser --target a916482196e2906de72da7adbb209168bd95d96c --title "Slim Browser 0.5.1" --notes-file $notesFile --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release view v0.5.1 --repo sqwizix/slim-browser --json url,assets
